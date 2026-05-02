@@ -1,1 +1,1 @@
-..\GameboySDK\bin\lcc -o VampireClone.gb main.c
+..\GBDK\bin\lcc -o VampireClone.gb main.c

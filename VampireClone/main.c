@@ -115,7 +115,19 @@ const unsigned char GameBkgTiles[] = {
     0x7F, 0x7F, 0xFF, 0xFF,
     // Stone (Speckled)
     0xFF, 0xFF, 0xDD, 0xDD, 0x77, 0x77, 0xDD, 0xDD, 0x77, 0x77, 0xDD, 0xDD,
-    0x77, 0x77, 0xFF, 0xFF};
+    0x77, 0x77, 0xFF, 0xFF,
+    // D
+    0x78, 0x78, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x78, 0x78, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+    // H
+    0x44, 0x44, 0x44, 0x44, 0x7C, 0x7C, 0x44, 0x44, 0x44, 0x44, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+    // K
+    0x48, 0x48, 0x50, 0x50, 0x60, 0x60, 0x50, 0x50, 0x48, 0x48, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+    // X
+    0x44, 0x44, 0x28, 0x28, 0x10, 0x10, 0x28, 0x28, 0x44, 0x44, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00};
 // Tiles updated.
 // Tiles updated, size increased.
 
@@ -153,12 +165,18 @@ const unsigned char GameBkgTiles[] = {
 #define TILE_BRICK 168 // 0 + 10 digits
 #define TILE_ROOF 169
 #define TILE_STONE 170
+#define TILE_D 171
+#define TILE_H 172
+#define TILE_K 173
+#define TILE_X 174
 
 typedef enum {
   STATE_START,
   STATE_GAME,
   STATE_LEVELUP,
-  STATE_GAMEOVER
+  STATE_GAMEOVER,
+  STATE_NAME_ENTRY,
+  STATE_HIGHSCORES
 } GameState;
 typedef struct {
   UINT8 x;
@@ -182,9 +200,9 @@ typedef struct {
 #define TILE_ORB 5
 
 #define MAX_ENEMIES 10
-#define MAX_PROJECTILES 5
+#define MAX_PROJECTILES 15
 #define MAX_ORBS 5
-#define ORB_SPRITE_START 16
+#define ORB_SPRITE_START 26
 #define PROJ_SPRITE_START 11
 #define ENEMY_SPRITE_START 1
 #define PLAYER_SPRITE 0
@@ -201,13 +219,25 @@ UINT8 player_level = 1;
 UINT8 attack_speed = 30;        // Unused now, keeping for safety or refactoring
 UINT8 attack_cooldown_max = 60; // Slower default (1 sec)
 UINT8 attack_timer = 0;
-UINT8 player_speed = 1;
+UINT8 player_speed = 2;
 UINT16 player_exp = 0;
 UINT16 player_exp_needed = 50;
 UINT8 upgrade_option_1 = 0;
 UINT8 upgrade_option_2 = 0;
 UINT8 projectiles_count = 1;
 INT8 max_hp = 3;
+UINT8 scatter_shot = 0;
+UINT8 enemies_killed = 0;
+UINT8 current_stage = 1;
+UINT8 collision_map[18][20];
+
+typedef struct {
+  UINT8 name[3];
+  UINT16 score;
+} HighScore;
+
+HighScore* high_scores = (HighScore*)0xA000;
+UINT8* sram_init = (UINT8*)0xA050;
 
 // Upgrades
 #define UPG_ATTACK_SPEED 0
@@ -215,6 +245,7 @@ INT8 max_hp = 3;
 #define UPG_MOVE_SPEED 2
 #define UPG_MULTISHOT 3
 #define UPG_MAX_HP 4
+#define UPG_SCATTER 5
 
 // Prototypes
 void setup_game_graphics(void);
@@ -232,14 +263,34 @@ void main(void);
 
 void update_music(void);
 void setup_sound(void);
+void sfx_shoot(void);
+void sfx_hit(void);
+void sfx_pickup(void);
+void sfx_level_up(void);
 
 void setup_game_graphics(void) {
   set_sprite_data(0, 6, GameSprites);
-  set_bkg_data(128, 45, GameBkgTiles); // Increased count
+  set_bkg_data(128, 47, GameBkgTiles); // Increased count
   setup_sound();
 }
 
-void draw_frame(UINT8 x, UINT8 y, UINT8 w, UINT8 h) { return; }
+void draw_frame(UINT8 x, UINT8 y, UINT8 w, UINT8 h) {
+  UINT8 r, c;
+  unsigned char row[20];
+  if (w > 20) w = 20;
+  for (r = 0; r < h; r++) {
+    for (c = 0; c < w; c++) {
+      if (r == 0 && c == 0) row[c] = TILE_B_TL;
+      else if (r == 0 && c == w - 1) row[c] = TILE_B_TR;
+      else if (r == h - 1 && c == 0) row[c] = TILE_B_BL;
+      else if (r == h - 1 && c == w - 1) row[c] = TILE_B_BR;
+      else if (r == 0 || r == h - 1) row[c] = TILE_B_HOR;
+      else if (c == 0 || c == w - 1) row[c] = TILE_B_VER;
+      else row[c] = TILE_SPACE;
+    }
+    set_bkg_tiles(x, y + r, w, 1, row);
+  }
+}
 
 void draw_text_tiles(UINT8 x, UINT8 y, unsigned char *tiles, UINT8 len) {
   set_bkg_tiles(x, y, len, 1, tiles);
@@ -265,6 +316,14 @@ void draw_hud(void) {
   }
   set_win_tiles(1, 0, max_hp, 1, row);
 
+  // Score
+  row[0] = TILE_S; row[1] = TILE_SPACE;
+  row[2] = TILE_0 + (score / 1000) % 10;
+  row[3] = TILE_0 + (score / 100) % 10;
+  row[4] = TILE_0 + (score / 10) % 10;
+  row[5] = TILE_0 + (score) % 10;
+  set_win_tiles(6, 0, 6, 1, row);
+
   UINT8 lvl_tens = (player_level / 10) % 10;
   UINT8 lvl_ones = player_level % 10;
   row[0] = TILE_0 + lvl_tens;
@@ -275,17 +334,42 @@ void draw_hud(void) {
 void setup_game_background(void) {
   UINT8 x, y;
   unsigned char row[32];
-  for (x = 0; x < 20; x++)
+  
+  for(y=0; y<18; y++) {
+    for(x=0; x<20; x++) {
+      collision_map[y][x] = 0;
+    }
+  }
+
+  for (x = 0; x < 20; x++) {
     row[x] = TILE_WALL;
+    collision_map[0][x] = 1;
+    collision_map[17][x] = 1;
+  }
   set_bkg_tiles(0, 0, 20, 1, row);
   set_bkg_tiles(0, 17, 20, 1, row);
+
   for (y = 1; y < 17; y++) {
     row[0] = TILE_WALL;
-    for (x = 1; x < 19; x++)
-      row[x] = TILE_GRASS;
+    collision_map[y][0] = 1;
+    for (x = 1; x < 19; x++) {
+      if (current_stage >= 2 && x > 2 && x < 17 && y > 2 && y < 15 && (rand() % 8) == 0) {
+        row[x] = TILE_BRICK;
+        collision_map[y][x] = 1;
+      } else {
+        row[x] = TILE_GRASS;
+      }
+    }
     row[19] = TILE_WALL;
+    collision_map[y][19] = 1;
     set_bkg_tiles(0, y, 20, 1, row);
   }
+
+  // Ensure player start position is free
+  collision_map[9][10] = 0;
+  unsigned char grass[1] = {TILE_GRASS};
+  set_bkg_tiles(10, 9, 1, 1, grass);
+
   move_win(7, 136);
   draw_hud();
   SHOW_WIN;
@@ -309,7 +393,13 @@ void spawn_exp(UINT8 x, UINT8 y) {
 }
 
 void spawn_enemy(void) {
-  UINT8 i;
+  UINT8 i, active_count = 0;
+  
+  for (i = 0; i < MAX_ENEMIES; i++) {
+    if (enemies[i].active) active_count++;
+  }
+  if (active_count >= 7) return; // Strict maximum cap
+
   for (i = 0; i < MAX_ENEMIES; i++) {
     if (!enemies[i].active) {
       enemies[i].active = 1;
@@ -338,14 +428,21 @@ void spawn_enemy(void) {
 void update_game(void) {
   UINT8 i, j;
   UINT8 input = joypad();
-  if (input & J_UP)
-    player.y -= player_speed;
-  if (input & J_DOWN)
-    player.y += player_speed;
-  if (input & J_LEFT)
-    player.x -= player_speed;
-  if (input & J_RIGHT)
-    player.x += player_speed;
+  INT16 bg_x = player.x - 8;
+  INT16 bg_y = player.y - 16;
+  if (input & J_UP) {
+    if (!collision_map[(bg_y - player_speed)/8][bg_x/8] && !collision_map[(bg_y - player_speed)/8][(bg_x+7)/8]) player.y -= player_speed;
+  }
+  if (input & J_DOWN) {
+    if (!collision_map[(bg_y + 7 + player_speed)/8][bg_x/8] && !collision_map[(bg_y + 7 + player_speed)/8][(bg_x+7)/8]) player.y += player_speed;
+  }
+  if (input & J_LEFT) {
+    if (!collision_map[bg_y/8][(bg_x - player_speed)/8] && !collision_map[(bg_y+7)/8][(bg_x - player_speed)/8]) player.x -= player_speed;
+  }
+  if (input & J_RIGHT) {
+    if (!collision_map[bg_y/8][(bg_x + 7 + player_speed)/8] && !collision_map[(bg_y+7)/8][(bg_x + 7 + player_speed)/8]) player.x += player_speed;
+  }
+
   if (player.x < 16)
     player.x = 16;
   if (player.x > 152)
@@ -358,17 +455,24 @@ void update_game(void) {
 
   for (i = 0; i < MAX_ENEMIES; i++) {
     if (enemies[i].active) {
-      if (enemies[i].x < player.x)
-        enemies[i].x++;
-      if (enemies[i].x > player.x)
-        enemies[i].x--;
-      if (enemies[i].y < player.y)
-        enemies[i].y++;
-      if (enemies[i].y > player.y)
-        enemies[i].y--;
+      INT16 ex = enemies[i].x - 8;
+      INT16 ey = enemies[i].y - 16;
+      if (enemies[i].x < player.x) {
+         if (!collision_map[ey/8][(ex+1+7)/8] && !collision_map[(ey+7)/8][(ex+1+7)/8]) enemies[i].x++;
+      }
+      if (enemies[i].x > player.x) {
+         if (!collision_map[ey/8][(ex-1)/8] && !collision_map[(ey+7)/8][(ex-1)/8]) enemies[i].x--;
+      }
+      if (enemies[i].y < player.y) {
+         if (!collision_map[(ey+1+7)/8][ex/8] && !collision_map[(ey+1+7)/8][(ex+7)/8]) enemies[i].y++;
+      }
+      if (enemies[i].y > player.y) {
+         if (!collision_map[(ey-1)/8][ex/8] && !collision_map[(ey-1)/8][(ex+7)/8]) enemies[i].y--;
+      }
       move_sprite(ENEMY_SPRITE_START + i, enemies[i].x, enemies[i].y);
       if (ABS((INT16)enemies[i].x - player.x) < 6 &&
           ABS((INT16)enemies[i].y - player.y) < 6) {
+        sfx_hit();
         player_hp--;
         draw_hud();
         enemies[i].active = 0;
@@ -390,17 +494,30 @@ void update_game(void) {
         move_sprite(PROJ_SPRITE_START + i, 0, 0);
         continue;
       }
+      // Wall collision check
+      INT16 px = projectiles[i].x - 8;
+      INT16 py = projectiles[i].y - 16;
+      if (px >= 0 && px < 160 && py >= 0 && py < 144) {
+        if (collision_map[(py+4)/8][(px+4)/8]) {
+          projectiles[i].active = 0;
+          move_sprite(PROJ_SPRITE_START + i, 0, 0);
+          continue;
+        }
+      }
       move_sprite(PROJ_SPRITE_START + i, projectiles[i].x, projectiles[i].y);
       for (j = 0; j < MAX_ENEMIES; j++) {
         if (enemies[j].active) {
           if (ABS((INT16)projectiles[i].x - enemies[j].x) < 8 &&
               ABS((INT16)projectiles[i].y - enemies[j].y) < 8) {
+            sfx_hit();
             enemies[j].active = 0;
             move_sprite(ENEMY_SPRITE_START + j, 0, 0);
             spawn_exp(enemies[j].x, enemies[j].y);
             projectiles[i].active = 0;
             move_sprite(PROJ_SPRITE_START + i, 0, 0);
             score += 10;
+            enemies_killed++;
+            draw_hud();
           }
         }
       }
@@ -411,6 +528,7 @@ void update_game(void) {
     if (xp_orbs[i].active) {
       if (ABS((INT16)xp_orbs[i].x - player.x) < 8 &&
           ABS((INT16)xp_orbs[i].y - player.y) < 8) {
+        sfx_pickup();
         xp_orbs[i].active = 0;
         move_sprite(ORB_SPRITE_START + i, 0, 0);
         player_exp += 15;
@@ -419,78 +537,114 @@ void update_game(void) {
           player_exp_needed += 25;
           player_exp_needed += 25;
           current_state = STATE_LEVELUP;
+          sfx_level_up();
 
           // Pick 2 random upgrades
-          upgrade_option_1 = rand() % 5;
+          upgrade_option_1 = rand() % 6;
           do {
-            upgrade_option_2 = rand() % 5;
+            upgrade_option_2 = rand() % 6;
           } while (upgrade_option_1 == upgrade_option_2);
         }
       }
     }
   }
+
+  // Level progression
+  if (enemies_killed >= 15 && current_stage == 1) {
+    current_stage = 2;
+    enemies_killed = 0;
+    
+    // Clear entities
+    for (i = 0; i < MAX_ENEMIES; i++) { enemies[i].active = 0; move_sprite(ENEMY_SPRITE_START + i, 0, 0); }
+    for (i = 0; i < MAX_PROJECTILES; i++) { projectiles[i].active = 0; move_sprite(PROJ_SPRITE_START + i, 0, 0); }
+    for (i = 0; i < MAX_ORBS; i++) { xp_orbs[i].active = 0; move_sprite(ORB_SPRITE_START + i, 0, 0); }
+    
+    player.x = 80;
+    player.y = 72;
+    move_sprite(PLAYER_SPRITE, player.x, player.y);
+    setup_game_background();
+  }
 }
 
 void shoot(void) {
-  UINT8 i;
-  UINT8 shots_left = projectiles_count;
+  UINT8 i, j, s;
 
-  for (i = 0; i < MAX_PROJECTILES && shots_left > 0; i++) {
-    if (!projectiles[i].active) {
-      shots_left--;
+  UINT8 target_idx = 255;
+  UINT16 min_dist = 65535;
 
-      UINT8 target_idx = 255;
-      UINT16 min_dist = 65535;
-
-      for (UINT8 k = 0; k < MAX_ENEMIES; k++) {
-        if (enemies[k].active) {
-          INT16 dx = enemies[k].x - player.x;
-          INT16 dy = enemies[k].y - player.y;
-          UINT16 dist = ABS(dx) + ABS(dy);
-          if (dist < min_dist) {
-            min_dist = dist;
-            target_idx = k;
-          }
-        }
+  for (UINT8 k = 0; k < MAX_ENEMIES; k++) {
+    if (enemies[k].active) {
+      INT16 dx = enemies[k].x - player.x;
+      INT16 dy = enemies[k].y - player.y;
+      UINT16 dist = ABS(dx) + ABS(dy);
+      if (dist < min_dist) {
+        min_dist = dist;
+        target_idx = k;
       }
-
-      projectiles[i].active = 1;
-      projectiles[i].x = player.x;
-      projectiles[i].y = player.y;
-
-      if (target_idx == 255) {
-        // Default shoot right if no enemies
-        projectiles[i].dx = 3;
-        projectiles[i].dy = 0;
-      } else {
-        INT16 dx = enemies[target_idx].x - player.x;
-        INT16 dy = enemies[target_idx].y - player.y;
-
-        if (ABS(dx) > ABS(dy) * 2) {
-          projectiles[i].dx = (dx > 0) ? 3 : -3;
-          projectiles[i].dy = 0;
-        } else if (ABS(dy) > ABS(dx) * 2) {
-          projectiles[i].dx = 0;
-          projectiles[i].dy = (dy > 0) ? 3 : -3;
-        } else {
-          projectiles[i].dx = (dx > 0) ? 2 : -2;
-          projectiles[i].dy = (dy > 0) ? 2 : -2;
-        }
-
-        // Spread for multishot
-        if (projectiles_count > 1 && shots_left == 0) {
-          // Modify last shot slightly
-          if (projectiles[i].dx != 0)
-            projectiles[i].dy += 1;
-          else
-            projectiles[i].dx += 1;
-        }
-      }
-
-      set_sprite_tile(PROJ_SPRITE_START + i, 4);
-      move_sprite(PROJ_SPRITE_START + i, player.x, player.y);
     }
   }
+
+  INT8 base_dx = 3;
+  INT8 base_dy = 0;
+
+  if (target_idx != 255) {
+    INT16 dx = enemies[target_idx].x - player.x;
+    INT16 dy = enemies[target_idx].y - player.y;
+
+    if (ABS(dx) > ABS(dy) * 2) {
+      base_dx = (dx > 0) ? 3 : -3;
+      base_dy = 0;
+    } else if (ABS(dy) > ABS(dx) * 2) {
+      base_dx = 0;
+      base_dy = (dy > 0) ? 3 : -3;
+    } else {
+      base_dx = (dx > 0) ? 2 : -2;
+      base_dy = (dy > 0) ? 2 : -2;
+    }
+  }
+
+  UINT8 num_to_spawn = scatter_shot ? 3 : 1;
+
+  for (j = 0; j < projectiles_count; j++) {
+    for (s = 0; s < num_to_spawn; s++) {
+      for (i = 0; i < MAX_PROJECTILES; i++) {
+        if (!projectiles[i].active) {
+          projectiles[i].active = 1;
+          projectiles[i].x = player.x;
+          projectiles[i].y = player.y;
+
+          INT8 p_dx = base_dx;
+          INT8 p_dy = base_dy;
+
+          if (j == 1) { // Shoot backwards
+            p_dx = -base_dx;
+            p_dy = -base_dy;
+          } else if (j == 2) { // Shoot perpendicular
+            p_dx = -base_dy;
+            p_dy = base_dx;
+          }
+
+          if (s == 1) { // Spread +
+            if (p_dx != 0 && p_dy == 0) p_dy += 2;
+            else if (p_dy != 0 && p_dx == 0) p_dx += 2;
+            else { p_dx += 1; p_dy -= 1; }
+          } else if (s == 2) { // Spread -
+            if (p_dx != 0 && p_dy == 0) p_dy -= 2;
+            else if (p_dy != 0 && p_dx == 0) p_dx -= 2;
+            else { p_dx -= 1; p_dy += 1; }
+          }
+
+          projectiles[i].dx = p_dx;
+          projectiles[i].dy = p_dy;
+
+          set_sprite_tile(PROJ_SPRITE_START + i, 4);
+          move_sprite(PROJ_SPRITE_START + i, player.x, player.y);
+          break; // Break i loop, next s
+        }
+      }
+    }
+  }
+  sfx_shoot();
 } // Correctly closed shoot
 
 void setup_sound(void) {
@@ -499,37 +653,52 @@ void setup_sound(void) {
   NR51_REG = 0xFF; // All channels
 }
 
+void sfx_shoot(void) {
+  NR10_REG = 0x00;
+  NR11_REG = 0x40;
+  NR12_REG = 0x73;
+  NR13_REG = 0x00;
+  NR14_REG = 0xC3;
+}
+
+void sfx_hit(void) {
+  NR41_REG = 0x00;
+  NR42_REG = 0xF1;
+  NR43_REG = 0x31;
+  NR44_REG = 0xC0;
+}
+
+void sfx_pickup(void) {
+  NR10_REG = 0x00;
+  NR11_REG = 0x80;
+  NR12_REG = 0x73;
+  NR13_REG = 0xFF;
+  NR14_REG = 0xC5;
+}
+
+void sfx_level_up(void) {
+  NR10_REG = 0x16;
+  NR11_REG = 0x80;
+  NR12_REG = 0x73;
+  NR13_REG = 0x00;
+  NR14_REG = 0xC6;
+}
+
 void update_music(void) {
-  // Simple 4 note loop
   static UINT8 music_timer = 0;
   static UINT8 note_index = 0;
+  const UINT8 notes_low[] = {0x00, 0x40, 0x70, 0x00, 0x40, 0x70, 0x00, 0x00};
+  const UINT8 notes_high[] = {0x86, 0x86, 0x86, 0x87, 0x87, 0x87, 0x86, 0x86};
 
   music_timer++;
-  if (music_timer > 30) { // Every ~0.5 sec
+  if (music_timer > 12) { 
     music_timer = 0;
-
-    NR10_REG = 0x00; // No sweep
-    NR11_REG = 0x80; // 50% Duty
-    NR12_REG = 0xF3; // Envelope
-
-    // C-E-G-C Pattern (Approx freqs)
-    if (note_index == 0) {
-      NR13_REG = 0x2C;
-      NR14_REG = 0x87; // C5
-    } else if (note_index == 1) {
-      NR13_REG = 0x6D;
-      NR14_REG = 0x87; // E5
-    } else if (note_index == 2) {
-      NR13_REG = 0x9D;
-      NR14_REG = 0x87; // G5
-    } else {
-      NR13_REG = 0x2C;
-      NR14_REG = 0x87; // C5 (Repeat)
-    }
-
+    NR21_REG = 0x40; 
+    NR22_REG = 0x72; 
+    NR23_REG = notes_low[note_index];
+    NR24_REG = notes_high[note_index];
     note_index++;
-    if (note_index > 3)
-      note_index = 0;
+    if (note_index > 7) note_index = 0;
   }
 }
 
@@ -548,10 +717,13 @@ void reset_game(void) {
   player_hp = 3;
   max_hp = 3;
   projectiles_count = 1;
+  scatter_shot = 0;
+  enemies_killed = 0;
+  current_stage = 1;
   player_level = 1;
   player_exp = 0;
   attack_cooldown_max = 60;
-  player_speed = 1;
+  player_speed = 2;
   score = 0;
   setup_game_graphics();
   setup_game_background();
@@ -571,6 +743,19 @@ void main(void) {
   OBP1_REG = 0xE4;
   enable_interrupts();
 
+  // SRAM Initialization
+  ENABLE_RAM;
+  if (*sram_init != 42) {
+    *sram_init = 42;
+    for (UINT8 i = 0; i < 7; i++) {
+      high_scores[i].name[0] = TILE_A;
+      high_scores[i].name[1] = TILE_A;
+      high_scores[i].name[2] = TILE_A;
+      high_scores[i].score = 100 - (i * 10);
+    }
+  }
+  DISABLE_RAM;
+
   // START SCREEN PREP
   setup_game_graphics();
   clear_screen();
@@ -589,52 +774,39 @@ void main(void) {
       clear_screen();
       draw_frame(0, 0, 20, 18); // Main border
 
+      // Title Box
+      draw_frame(3, 2, 14, 6);
+      unsigned char t1[] = {TILE_V, TILE_A, TILE_M, TILE_P};
+      draw_text_tiles(8, 4, t1, 4);
+      unsigned char t2[] = {TILE_S, TILE_U, TILE_R, TILE_V};
+      draw_text_tiles(8, 5, t2, 4);
+
       // Draw Castle (Procedural)
       unsigned char brick[1];
       brick[0] = TILE_BRICK;
       unsigned char roof[1];
       roof[0] = TILE_ROOF;
       UINT8 cx, cy;
-      for (cx = 2; cx < 18; cx++) {
-        for (cy = 10; cy < 17; cy++) {
+      for (cx = 5; cx < 15; cx++) {
+        for (cy = 12; cy < 17; cy++) {
           set_bkg_tiles(cx, cy, 1, 1, brick);
         }
       }
       // Roof line
-      for (cx = 2; cx < 18; cx++) {
-        set_bkg_tiles(cx, 9, 1, 1, roof);
+      for (cx = 5; cx < 15; cx++) {
+        set_bkg_tiles(cx, 11, 1, 1, roof);
       }
-
-      // Draw Bat
-      unsigned char bat[] = {TILE_ICON_BAT};
-      draw_text_tiles(9, 4, bat, 1);
-
-      // Draw START
-      unsigned char txt[] = {TILE_S, TILE_T, TILE_A, TILE_R, TILE_T};
-      draw_text_tiles(8, 6, txt, 5); // Raised slightly
 
       // Blinking Prompt
       UINT8 blink = 0;
       while (!(joypad() & J_START)) {
         blink++;
         if (blink % 60 < 30) {
-          unsigned char p[] = {TILE_P, TILE_R,     TILE_E, TILE_S,
-                               TILE_S, TILE_SPACE, TILE_S, TILE_T,
-                               TILE_A, TILE_R,     TILE_T};
-          // "PRESS START" - wait, we don't have P,R,E,S,S defined easily in
-          // sequence? We have tiles: S, T, A, R, G, M, E, O, V, L, U, P, B "P R
-          // E S S" P (143), R (135), E (138), S (132), S (132). Yes, we have
-          // them.
-          unsigned char p2[] = {TILE_P, TILE_R,     TILE_E, TILE_S,
-                                TILE_S, TILE_SPACE, TILE_S}; // PRESS S...
-          // Let's shorten to "PRESS A" or just blink "START"
-          // Let's just blink the existing "START" text or create "PRESS A"
-          // "A" (134)
-          unsigned char pr[] = {TILE_A};
-          draw_text_tiles(9, 10, pr, 1);
+          unsigned char st[] = {TILE_S, TILE_T, TILE_A, TILE_R, TILE_T};
+          draw_text_tiles(7, 14, st, 5);
         } else {
-          unsigned char sp[] = {TILE_SPACE};
-          draw_text_tiles(9, 10, sp, 1);
+          unsigned char sp[] = {TILE_SPACE, TILE_SPACE, TILE_SPACE, TILE_SPACE, TILE_SPACE};
+          draw_text_tiles(7, 14, sp, 5);
         }
         wait_vbl_done();
       }
@@ -643,7 +815,7 @@ void main(void) {
       current_state = STATE_GAME;
     } else if (current_state == STATE_GAME) {
       timer++;
-      if (timer > 45) {
+      if (timer > 65) {
         spawn_enemy();
         timer = 0;
       }
@@ -670,89 +842,77 @@ void main(void) {
       HIDE_SPRITES;
       clear_screen();
       draw_frame(0, 0, 20, 18);
-      draw_frame(1, 1, 18, 5); // Title box
+      draw_frame(2, 1, 16, 4); // Title box
 
-      unsigned char txt[] = {TILE_L,     TILE_V, TILE_L,
-                             TILE_SPACE, TILE_U, TILE_P};
-      draw_text_tiles(7, 3, txt, 6);
+      unsigned char txt[] = {TILE_L, TILE_V, TILE_L, TILE_SPACE, TILE_U, TILE_P};
+      draw_text_tiles(7, 2, txt, 6);
 
-      // Draw Split Frame
-      draw_frame(2, 7, 7, 9);  // Left Box
-      draw_frame(11, 7, 7, 9); // Right Box
-      // Display Option 1 (Left - A)
-      // (Removed unused block)
+      // Draw Boxes (Vertical layout)
+      draw_frame(2, 6, 16, 4); // Top Box (Opt 1)
+      draw_frame(2, 11, 16, 4); // Bottom Box (Opt 2)
 
-      // Simpler approach given constraints:
-      // Draw "A" on left, "B" on right.
-      // Below A: Icon or Text for Option 1
-      // Below B: Icon or Text for Option 2
+      UINT8 selected_opt = 0; // 0=Top, 1=Bottom
 
-      unsigned char btnA[] = {TILE_A};
-      draw_text_tiles(5, 8, btnA, 1);
-
-      unsigned char btnB[] = {TILE_B};
-      draw_text_tiles(14, 8, btnB, 1);
-
-      UINT8 selected_opt = 0; // 0=Left, 1=Right
-
-      // Opt 1 (Left)
+      // Opt 1
       if (upgrade_option_1 == UPG_ATTACK_SPEED) {
-        unsigned char t[] = {TILE_ICON_DAGGER};
-        draw_text_tiles(5, 11, t, 1);
+        unsigned char t[] = {TILE_ICON_DAGGER, TILE_SPACE, TILE_A, TILE_T, TILE_K, TILE_SPACE, TILE_S, TILE_P, TILE_D};
+        draw_text_tiles(5, 7, t, 9);
       } else if (upgrade_option_1 == UPG_HEAL) {
-        unsigned char t[] = {TILE_HF};
-        draw_text_tiles(5, 11, t, 1);
+        unsigned char t[] = {TILE_HF, TILE_SPACE, TILE_H, TILE_E, TILE_A, TILE_L};
+        draw_text_tiles(5, 7, t, 6);
       } else if (upgrade_option_1 == UPG_MOVE_SPEED) {
-        unsigned char t[] = {TILE_ICON_BOOT};
-        draw_text_tiles(5, 11, t, 1);
+        unsigned char t[] = {TILE_ICON_BOOT, TILE_SPACE, TILE_S, TILE_P, TILE_D, TILE_SPACE, TILE_U, TILE_P};
+        draw_text_tiles(5, 7, t, 8);
       } else if (upgrade_option_1 == UPG_MULTISHOT) {
-        unsigned char t[] = {TILE_M};
-        draw_text_tiles(5, 11, t, 1);
+        unsigned char t[] = {TILE_M, TILE_SPACE, TILE_M, TILE_O, TILE_R, TILE_E, TILE_SPACE, TILE_S, TILE_H, TILE_O, TILE_T};
+        draw_text_tiles(5, 7, t, 11);
       } else if (upgrade_option_1 == UPG_MAX_HP) {
-        unsigned char t[] = {TILE_HF};
-        draw_text_tiles(5, 11, t, 1);
-        // Note: H is not defined, using TILE_HF effectively? No TILE_H
-        // undefined. Defines: S, T, A, R, G, M, E, O, V, L, U, P, B We have M.
-        // We don't have H. Use TILE_HF (Heart) for Max HP too but maybe double?
-        // Just use Heart.
+        unsigned char t[] = {TILE_HF, TILE_SPACE, TILE_M, TILE_A, TILE_X, TILE_SPACE, TILE_H, TILE_P};
+        draw_text_tiles(5, 7, t, 8);
+      } else if (upgrade_option_1 == UPG_SCATTER) {
+        unsigned char t[] = {TILE_ICON_DAGGER, TILE_SPACE, TILE_S, TILE_P, TILE_R, TILE_E, TILE_A, TILE_D};
+        draw_text_tiles(5, 7, t, 8);
       }
 
-      // Opt 2 (Right)
+      // Opt 2
       if (upgrade_option_2 == UPG_ATTACK_SPEED) {
-        unsigned char t[] = {TILE_ICON_DAGGER};
-        draw_text_tiles(14, 11, t, 1);
+        unsigned char t[] = {TILE_ICON_DAGGER, TILE_SPACE, TILE_A, TILE_T, TILE_K, TILE_SPACE, TILE_S, TILE_P, TILE_D};
+        draw_text_tiles(5, 12, t, 9);
       } else if (upgrade_option_2 == UPG_HEAL) {
-        unsigned char t[] = {TILE_HF};
-        draw_text_tiles(14, 11, t, 1);
+        unsigned char t[] = {TILE_HF, TILE_SPACE, TILE_H, TILE_E, TILE_A, TILE_L};
+        draw_text_tiles(5, 12, t, 6);
       } else if (upgrade_option_2 == UPG_MOVE_SPEED) {
-        unsigned char t[] = {TILE_ICON_BOOT};
-        draw_text_tiles(14, 11, t, 1);
+        unsigned char t[] = {TILE_ICON_BOOT, TILE_SPACE, TILE_S, TILE_P, TILE_D, TILE_SPACE, TILE_U, TILE_P};
+        draw_text_tiles(5, 12, t, 8);
       } else if (upgrade_option_2 == UPG_MULTISHOT) {
-        unsigned char t[] = {TILE_M};
-        draw_text_tiles(14, 11, t, 1);
+        unsigned char t[] = {TILE_M, TILE_SPACE, TILE_M, TILE_O, TILE_R, TILE_E, TILE_SPACE, TILE_S, TILE_H, TILE_O, TILE_T};
+        draw_text_tiles(5, 12, t, 11);
       } else if (upgrade_option_2 == UPG_MAX_HP) {
-        unsigned char t[] = {TILE_HF};
-        draw_text_tiles(14, 11, t, 1);
+        unsigned char t[] = {TILE_HF, TILE_SPACE, TILE_M, TILE_A, TILE_X, TILE_SPACE, TILE_H, TILE_P};
+        draw_text_tiles(5, 12, t, 8);
+      } else if (upgrade_option_2 == UPG_SCATTER) {
+        unsigned char t[] = {TILE_ICON_DAGGER, TILE_SPACE, TILE_S, TILE_P, TILE_R, TILE_E, TILE_A, TILE_D};
+        draw_text_tiles(5, 12, t, 8);
       }
 
       while (1) {
         UINT8 input = joypad();
 
         // Highlight selection
-        unsigned char cursor[] = {TILE_A}; // Arrow
+        unsigned char cursor[] = {TILE_ICON_SKULL}; 
         unsigned char clear[] = {TILE_SPACE};
 
         if (selected_opt == 0) {
-          draw_text_tiles(5, 9, cursor, 1);
-          draw_text_tiles(14, 9, clear, 1);
+          draw_text_tiles(3, 7, cursor, 1);
+          draw_text_tiles(3, 12, clear, 1);
         } else {
-          draw_text_tiles(5, 9, clear, 1);
-          draw_text_tiles(14, 9, cursor, 1);
+          draw_text_tiles(3, 7, clear, 1);
+          draw_text_tiles(3, 12, cursor, 1);
         }
 
-        if (input & J_LEFT)
+        if (input & J_UP)
           selected_opt = 0;
-        if (input & J_RIGHT)
+        if (input & J_DOWN)
           selected_opt = 1;
 
         if (input & J_START) {
@@ -765,7 +925,7 @@ void main(void) {
           } else if (choice == UPG_HEAL) {
             player_hp = max_hp;
           } else if (choice == UPG_MOVE_SPEED) {
-            if (player_speed < 3)
+            if (player_speed < 4)
               player_speed++;
           } else if (choice == UPG_MULTISHOT) {
             if (projectiles_count < 3)
@@ -774,6 +934,8 @@ void main(void) {
             if (max_hp < 5)
               max_hp++;
             player_hp = max_hp;
+          } else if (choice == UPG_SCATTER) {
+            scatter_shot = 1;
           }
           break;
         }
@@ -792,6 +954,11 @@ void main(void) {
       HIDE_SPRITES;
       clear_screen();
       draw_frame(0, 0, 20, 18);
+      draw_frame(4, 3, 12, 5);
+
+      unsigned char txt[] = {TILE_G, TILE_A, TILE_M, TILE_E, TILE_SPACE,
+                             TILE_O, TILE_V, TILE_E, TILE_R};
+      draw_text_tiles(5, 5, txt, 9);
 
       // Draw Tombstone (Procedural)
       unsigned char stone[1];
@@ -799,43 +966,138 @@ void main(void) {
       // Base
       UINT8 cx, cy;
       for (cx = 7; cx < 13; cx++) {
-        for (cy = 10; cy < 16; cy++) {
+        for (cy = 12; cy < 17; cy++) {
           set_bkg_tiles(cx, cy, 1, 1, stone);
         }
       }
 
-      unsigned char txt[] = {TILE_G, TILE_A, TILE_M, TILE_E, TILE_SPACE,
-                             TILE_O, TILE_V, TILE_E, TILE_R};
-      draw_text_tiles(6, 6, txt, 9);
-
-      unsigned char score_txt[] = {TILE_S, TILE_SPACE};
-      draw_text_tiles(8, 8, score_txt, 2);
-      // Rough score display (just hundreds/tens for now or just generic text)
-
-      // Draw Skull
       unsigned char skull[] = {TILE_ICON_SKULL};
-      draw_text_tiles(9, 3, skull, 1);
+      draw_text_tiles(9, 14, skull, 1);
 
       UINT8 blink = 0;
-      while (!(joypad() & J_A)) {
+      while (!(joypad() & J_START)) {
         blink++;
         if (blink % 60 < 30) {
-          unsigned char txt2[] = {TILE_A};
-          draw_text_tiles(9, 12, txt2, 1);
+          unsigned char st[] = {TILE_S, TILE_T, TILE_A, TILE_R, TILE_T};
+          draw_text_tiles(7, 10, st, 5);
         } else {
-          unsigned char sp[] = {TILE_SPACE};
-          draw_text_tiles(9, 12, sp, 1);
+          unsigned char sp[] = {TILE_SPACE, TILE_SPACE, TILE_SPACE, TILE_SPACE, TILE_SPACE};
+          draw_text_tiles(7, 10, sp, 5);
         }
         wait_vbl_done();
       }
       waitpadup();
 
+      ENABLE_RAM;
+      if (score > high_scores[6].score) {
+        current_state = STATE_NAME_ENTRY;
+      } else {
+        current_state = STATE_START;
+      }
+      DISABLE_RAM;
+    } else if (current_state == STATE_NAME_ENTRY) {
+      unsigned char alphabet[] = {TILE_A, TILE_B, TILE_D, TILE_E, TILE_G, TILE_H, TILE_K, TILE_L, TILE_M, TILE_O, TILE_P, TILE_R, TILE_S, TILE_T, TILE_U, TILE_V, TILE_X};
+      UINT8 name_idx[3] = {0, 0, 0}; // indices into alphabet
+      UINT8 cursor_pos = 0;
+      
       clear_screen();
-      unsigned char st[] = {TILE_S, TILE_T, TILE_A, TILE_R, TILE_T};
-      draw_text_tiles(8, 8, st, 5);
-      unsigned char st2[] = {TILE_A};
-      draw_text_tiles(9, 10, st2, 1);
+      draw_frame(2, 4, 16, 6);
+      unsigned char n[] = {TILE_T, TILE_O, TILE_P, TILE_SPACE};
+      draw_text_tiles(8, 5, n, 4);
 
+      while (1) {
+        unsigned char display_name[3];
+        display_name[0] = alphabet[name_idx[0]];
+        display_name[1] = alphabet[name_idx[1]];
+        display_name[2] = alphabet[name_idx[2]];
+        draw_text_tiles(8, 7, display_name, 3);
+        
+        unsigned char cursor[] = {TILE_SPACE};
+        unsigned char clear[] = {TILE_SPACE};
+        if ((timer % 60) < 30) cursor[0] = TILE_ICON_SKULL;
+        draw_text_tiles(8 + cursor_pos, 8, cursor, 1);
+        
+        UINT8 input = joypad();
+        if (input & J_UP) { 
+          name_idx[cursor_pos]++; 
+          if (name_idx[cursor_pos] >= 17) name_idx[cursor_pos] = 0; 
+          waitpadup(); 
+        }
+        if (input & J_DOWN) { 
+          if (name_idx[cursor_pos] == 0) name_idx[cursor_pos] = 16; 
+          else name_idx[cursor_pos]--; 
+          waitpadup(); 
+        }
+        if (input & J_LEFT) { 
+          draw_text_tiles(8 + cursor_pos, 8, clear, 1);
+          if (cursor_pos > 0) cursor_pos--; 
+          waitpadup(); 
+        }
+        if (input & J_RIGHT) { 
+          draw_text_tiles(8 + cursor_pos, 8, clear, 1);
+          if (cursor_pos < 2) cursor_pos++; 
+          waitpadup(); 
+        }
+        if (input & J_A) {
+          draw_text_tiles(8 + cursor_pos, 8, clear, 1);
+          if (cursor_pos < 2) cursor_pos++;
+          else break;
+          waitpadup();
+        }
+        if (input & J_START) { break; }
+        wait_vbl_done();
+        timer++;
+      }
+      waitpadup();
+      
+      // Save High Score
+      ENABLE_RAM;
+      UINT8 insert_pos = 6;
+      while (insert_pos > 0 && score > high_scores[insert_pos - 1].score) {
+        insert_pos--;
+      }
+      for (INT8 i = 5; i >= (INT8)insert_pos; i--) {
+        high_scores[i + 1].score = high_scores[i].score;
+        high_scores[i + 1].name[0] = high_scores[i].name[0];
+        high_scores[i + 1].name[1] = high_scores[i].name[1];
+        high_scores[i + 1].name[2] = high_scores[i].name[2];
+      }
+      high_scores[insert_pos].score = score;
+      high_scores[insert_pos].name[0] = alphabet[name_idx[0]];
+      high_scores[insert_pos].name[1] = alphabet[name_idx[1]];
+      high_scores[insert_pos].name[2] = alphabet[name_idx[2]];
+      DISABLE_RAM;
+
+      current_state = STATE_HIGHSCORES;
+    } else if (current_state == STATE_HIGHSCORES) {
+      clear_screen();
+      draw_frame(0, 0, 20, 18);
+      
+      unsigned char title[] = {TILE_T, TILE_O, TILE_P, TILE_SPACE, TILE_0 + 7};
+      draw_text_tiles(7, 2, title, 5);
+
+      ENABLE_RAM;
+      for (UINT8 i = 0; i < 7; i++) {
+        UINT8 y = 4 + (i * 2);
+        unsigned char rank[] = {TILE_0 + i + 1, TILE_SPACE};
+        draw_text_tiles(2, y, rank, 2);
+        
+        draw_text_tiles(5, y, high_scores[i].name, 3);
+        
+        unsigned char sc[5];
+        sc[0] = TILE_0 + (high_scores[i].score / 10000) % 10;
+        sc[1] = TILE_0 + (high_scores[i].score / 1000) % 10;
+        sc[2] = TILE_0 + (high_scores[i].score / 100) % 10;
+        sc[3] = TILE_0 + (high_scores[i].score / 10) % 10;
+        sc[4] = TILE_0 + (high_scores[i].score) % 10;
+        draw_text_tiles(11, y, sc, 5);
+      }
+      DISABLE_RAM;
+
+      while (!(joypad() & J_START)) {
+        wait_vbl_done();
+      }
+      waitpadup();
       current_state = STATE_START;
     }
   }
